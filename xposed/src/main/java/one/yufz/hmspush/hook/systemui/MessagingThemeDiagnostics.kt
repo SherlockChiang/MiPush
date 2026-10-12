@@ -15,14 +15,14 @@ import java.util.ArrayDeque
 internal class MessagingThemeDiagnostics {
     private var remainingFrames = 6
 
-    fun observe(row: View, eligible: () -> Boolean, headsUp: () -> View?) {
+    fun observe(row: View, eligible: () -> Boolean, content: () -> View?, variant: () -> String) {
         if (remainingFrames <= 0 ||
             XposedHelpers.getAdditionalInstanceField(row, PENDING_FIELD) == true) return
         val pending = PendingFrame(row) {
-            val root = if (remainingFrames > 0 && eligible()) headsUp() else null
+            val root = if (remainingFrames > 0 && eligible()) content() else null
             if (root != null && root.isShown) {
                 remainingFrames--
-                dump(root)
+                dump(root, variant())
             }
         }
         XposedHelpers.setAdditionalInstanceField(row, PENDING_FIELD, true)
@@ -59,8 +59,8 @@ internal class MessagingThemeDiagnostics {
         }
     }
 
-    private fun dump(row: View) {
-        // Traverse only the actual heads-up child: walking the whole row used
+    private fun dump(row: View, variant: String) {
+        // Traverse only the actual shown popup child: walking the whole row used
         // the budget on hidden shade templates before reaching the message body.
         // At most six visible observations per process; no timers or message text.
         val pending = ArrayDeque<Pair<View, Int>>()
@@ -105,7 +105,7 @@ internal class MessagingThemeDiagnostics {
         }
         // Keep each log entry below Android's per-entry payload limit.
         val frame = "row=${System.identityHashCode(row)} remaining=$remainingFrames"
-        XLog.d(TAG, "heads-up pre-draw $frame views=$visited")
+        XLog.d(TAG, "conversation pre-draw variant=$variant $frame views=$visited")
         lines.chunked(4).forEachIndexed { part, chunk ->
             XLog.d(TAG, "$frame part=$part\n" + chunk.joinToString("\n"))
         }

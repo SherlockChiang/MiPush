@@ -12,10 +12,11 @@ import de.robv.android.xposed.XposedHelpers
 import one.yufz.hmspush.hook.XLog
 import java.util.ArrayDeque
 
-/** Use HyperOS's light foreground palette for bridged conversations on glass heads-up cards. */
+/** Use HyperOS's light foreground palette for folded and expanded glass conversation popups. */
 class HookMessagingNotificationTheme {
     private var compatibilityFailureReported = false
     private var remainingBindingLogs = 12
+    private var remainingExpandLogs = 6
     private val frameDiagnostics = MessagingThemeDiagnostics()
 
     fun hook(classLoader: ClassLoader) {
@@ -27,63 +28,137 @@ class HookMessagingNotificationTheme {
         val content = XposedHelpers.findClassIfExists(
             "com.android.systemui.statusbar.notification.row.NotificationContentView", classLoader,
         ) ?: return
-        XposedBridge.hookAllMethods(content, "setHeadsUpChild", guardedHook {
-            val parent = XposedHelpers.getObjectField(it.thisObject, "mContainingNotification")
-                ?: return@guardedHook
-            normalizeHeadsUp(parent)
-        })
-        // The row callback covers RemoteViews re-applies as well as fresh inflation.
+        for (method in arrayOf("setHeadsUpChild", "setExpandedChild")) {
+            XposedBridge.hookAllMethods(content, method, guardedHook {
+                val parent = XposedHelpers.getObjectField(it.thisObject, "mContainingNotification")
+                    ?: return@guardedHook
+                normalizePopup(parent)
+            })
+        }
         val bindings = XposedBridge.hookAllMethods(row, "onNotificationUpdated", guardedHook {
-            normalizeHeadsUp(it.thisObject)
-            observeHeadsUpFrame(it.thisObject)
+            normalizePopup(it.thisObject)
+            observePopupFrame(it.thisObject)
         })
         XposedBridge.hookAllMethods(row, "setHeadsUp", guardedHook {
-            if (it.args.firstOrNull() == true) normalizeHeadsUp(it.thisObject)
-            observeHeadsUpFrame(it.thisObject)
+            if (it.args.firstOrNull() == true) normalizePopup(it.thisObject)
+            observePopupFrame(it.thisObject)
         })
-        XLog.d(TAG, "installed glass heads-up palette hooks=${bindings.size}")
+
+        // These callbacks run after RemoteViews re-apply and the wrapper's own binding,
+        // including while an already-expanded conversation receives another message.
+        var wrapperBindings = 0
+        for (name in arrayOf(
+            "NotificationConversationTemplateViewWrapper",
+            "NotificationMessagingTemplateViewWrapper",
+            "NotificationCompactHeadsUpTemplateViewWrapper",
+        )) {
+            val wrapper = XposedHelpers.findClassIfExists("$WRAPPER_PACKAGE.$name", classLoader) ?: continue
+            wrapperBindings += XposedBridge.hookAllMethods(wrapper, "onContentUpdated", guardedHook {
+                val parent = it.args.firstOrNull() ?: return@guardedHook
+                normalizeWrapper(it.thisObject, parent)
+                observePopupFrame(parent)
+            }).size
+        }
+
+        // NotificationContentView calls this only when the shown wrapper changes.
+        // This covers expansion/collapse without doing work on every animation frame.
+        val wrapper = XposedHelpers.findClassIfExists("$WRAPPER_PACKAGE.NotificationViewWrapper", classLoader)
+        val shown = wrapper?.let {
+            XposedBridge.hookAllMethods(it, "onContentShown", guardedHook { param ->
+                if (param.args.firstOrNull() != true) return@guardedHook
+                val parent = XposedHelpers.getObjectField(param.thisObject, "mRow") ?: return@guardedHook
+                normalizeWrapper(param.thisObject, parent)
+                observePopupFrame(parent)
+            }).size
+        } ?: 0
+
+        val header = XposedHelpers.findClassIfExists("$WRAPPER_PACKAGE.NotificationHeaderViewWrapper", classLoader)
+        val expand = header?.let {
+            XposedBridge.hookAllMethods(it, "updateExpandability", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (param.args.firstOrNull() != true) return
+                    guarded { hideSingleMessageExpander(param) }
+                }
+            }).size
+        } ?: 0
+        XLog.d(TAG, "installed glass conversation hooks row=${bindings.size}" +
+                " binding=$wrapperBindings shown=$shown expand=$expand")
     }
 
-    private fun observeHeadsUpFrame(row: Any) {
+    private fun observePopupFrame(row: Any) {
         val view = row as? View ?: return
         val sbn = readNotification(row) ?: return
-        if (!shouldNormalize(sbn)) return
+        if (!shouldNormalize(sbn) || !isPopup(row)) return
         frameDiagnostics.observe(view, {
             val current = readNotification(row)
-            current != null && shouldNormalize(current) &&
-                    XposedHelpers.getBooleanField(row, "mIsHeadsUp")
-        }, { headsUpView(row) })
+            current != null && shouldNormalize(current) && isPopup(row)
+        }, { shownPopupView(row) }, { shownVariant(row)?.name ?: "UNKNOWN" })
     }
 
     private fun guardedHook(callback: (XC_MethodHook.MethodHookParam) -> Unit): XC_MethodHook =
         object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (param.hasThrowable()) return
-                try {
-                    callback(param)
-                } catch (error: Throwable) {
-                    // Vendor internals are optional; a mismatch must not abort SystemUI binding.
-                    if (!compatibilityFailureReported) {
-                        compatibilityFailureReported = true
-                        XLog.e(TAG, "glass conversation palette unavailable", error)
-                    }
-                }
+                guarded { callback(param) }
             }
         }
 
-    private fun headsUpWrapper(row: Any): Any? {
+    private fun guarded(callback: () -> Unit) {
+        try {
+            callback()
+        } catch (error: Throwable) {
+            // Vendor internals are optional; a mismatch must not abort SystemUI binding.
+            if (!compatibilityFailureReported) {
+                compatibilityFailureReported = true
+                XLog.e(TAG, "glass conversation compatibility unavailable", error)
+            }
+        }
+    }
+
+    private fun isInModal(row: Any): Boolean = runCatching {
+            val injector = XposedHelpers.callMethod(row, "getInjector") ?: return@runCatching false
+            XposedHelpers.getBooleanField(injector, "isInModal")
+        }.getOrDefault(false)
+
+    private fun isPopup(row: Any): Boolean =
+        XposedHelpers.getBooleanField(row, "mIsHeadsUp") || isInModal(row)
+
+    private fun contentVariant(wrapper: Any, row: Any): BridgedMessagingThemePolicy.ContentVariant? {
         val content = XposedHelpers.callMethod(row, "getPrivateLayout") ?: return null
-        return XposedHelpers.getObjectField(content, "mHeadsUpWrapper")
+        return when {
+            wrapper === XposedHelpers.getObjectField(content, "mHeadsUpWrapper") -> BridgedMessagingThemePolicy.ContentVariant.HEADS_UP
+            wrapper === XposedHelpers.getObjectField(content, "mExpandedWrapper") -> BridgedMessagingThemePolicy.ContentVariant.EXPANDED
+            else -> null // Public/redacted and contracted shade wrappers keep their native palette.
+        }
     }
 
-    private fun headsUpView(row: Any): View? = headsUpWrapper(row)?.let {
-        XposedHelpers.getObjectField(it, "mView") as? View
+    private fun shownWrapper(row: Any): Any? {
+        val content = XposedHelpers.callMethod(row, "getPrivateLayout") ?: return null
+        return XposedHelpers.getObjectField(content, "mShownWrapper")
     }
 
-    private fun normalizeHeadsUp(row: Any) {
+    private fun shownVariant(row: Any) = shownWrapper(row)?.let { contentVariant(it, row) }
+
+    private fun shownPopupView(row: Any): View? {
+        val wrapper = shownWrapper(row) ?: return null
+        contentVariant(wrapper, row) ?: return null
+        return XposedHelpers.getObjectField(wrapper, "mView") as? View
+    }
+
+    private fun normalizePopup(row: Any) {
+        val content = XposedHelpers.callMethod(row, "getPrivateLayout") ?: return
+        for (field in arrayOf("mHeadsUpWrapper", "mExpandedWrapper")) {
+            val wrapper = XposedHelpers.getObjectField(content, field) ?: continue
+            normalizeWrapper(wrapper, row)
+        }
+    }
+
+    private fun normalizeWrapper(wrapper: Any, row: Any) {
         val sbn = readNotification(row) ?: return
         if (!shouldNormalize(sbn)) return
-        val wrapper = headsUpWrapper(row) ?: return
+        val variant = contentVariant(wrapper, row) ?: return
+        val headsUp = XposedHelpers.getBooleanField(row, "mIsHeadsUp")
+        if (!BridgedMessagingThemePolicy.shouldNormalizeContent(variant, headsUp, isInModal(row))) return
         val layout = XposedHelpers.getObjectField(wrapper, "mView") as? View ?: return
         if (!BridgedMessagingThemePolicy.isMessagingLayout(layout.javaClass.name, layout.tag as? String)) return
         val palette = glassPalette(row) ?: return
@@ -126,9 +201,32 @@ class HookMessagingNotificationTheme {
         }
         if (remainingBindingLogs > 0) {
             remainingBindingLogs--
-            XLog.d(TAG, "glass heads-up id=${sbn.id} layout=${layout.javaClass.simpleName}" +
+            XLog.d(TAG, "glass conversation id=${sbn.id} variant=$variant layout=${layout.javaClass.simpleName}" +
                     " primary=${hex(palette.primary)} body=${hex(palette.secondary)}" +
                     " metadata=${hex(palette.metadata)}")
+        }
+    }
+
+    private fun hideSingleMessageExpander(param: XC_MethodHook.MethodHookParam) {
+        val row = XposedHelpers.getObjectField(param.thisObject, "mRow") ?: return
+        val sbn = readNotification(row) ?: return
+        if (!shouldNormalize(sbn) || sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        val layout = XposedHelpers.getObjectField(param.thisObject, "mView") as? View ?: return
+        if (!BridgedMessagingThemePolicy.isMessagingLayout(layout.javaClass.name, layout.tag as? String)) return
+        val extras = sbn.notification.extras ?: return
+        val group = if (extras.containsKey(Notification.EXTRA_IS_GROUP_CONVERSATION)) {
+            extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION)
+        } else null
+        val count = extras.getParcelableArray(Notification.EXTRA_MESSAGES)?.size
+        if (!BridgedMessagingThemePolicy.shouldHideExpandButton(group, count)) return
+
+        // Let the native header hide its button and remove the hidden click target.
+        // Do not mutate row/content expandability: gestures and full message data remain.
+        // The next native call restores the button automatically when another message arrives.
+        param.args[0] = false
+        if (remainingExpandLogs > 0) {
+            remainingExpandLogs--
+            XLog.d(TAG, "hide single personal expander id=${sbn.id}")
         }
     }
 
@@ -185,6 +283,7 @@ class HookMessagingNotificationTheme {
     companion object {
         private const val TAG = "MessagingTheme"
         private const val MATERIAL_CLASS = "com.android.systemui.statusbar.notification.style.domain.NotificationMaterialStateInteractor"
+        private const val WRAPPER_PACKAGE = "com.android.systemui.statusbar.notification.row.wrapper"
         private const val MAX_GROUPS = 25
         private const val MAX_VIEWS = 160
     }

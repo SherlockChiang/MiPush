@@ -19,13 +19,24 @@ object BridgedMessagingThemePolicy {
 
     fun textRole(resourceName: String?): TextRole? = when (resourceName) {
         "title", "alt_title", "conversation_text", "message_name" -> TextRole.PRIMARY
-        "text", "header_text", "header_text_secondary" -> TextRole.SECONDARY
+        "text", "message_text", "header_text", "header_text_secondary" -> TextRole.SECONDARY
         "app_name_text", "app_name_text_divider", "time", "chronometer", "time_divider",
         "header_text_divider", "header_text_secondary_divider", "verification_text",
         "verification_divider", "expand_button_number" -> TextRole.METADATA
         "action0" -> TextRole.ACTION
         else -> null
     }
+
+    /** Missing conversation metadata must retain the platform's expand affordance. */
+    fun shouldHideExpandButton(groupConversation: Boolean?, messageCount: Int?): Boolean =
+        groupConversation == false && messageCount == 1
+
+    enum class ContentVariant { HEADS_UP, EXPANDED, CONTRACTED }
+
+    /** Expanded popups use a different wrapper; ordinary shade content keeps its native theme. */
+    fun shouldNormalizeContent(variant: ContentVariant, headsUp: Boolean, inModal: Boolean): Boolean =
+        variant == ContentVariant.HEADS_UP ||
+                (variant == ContentVariant.EXPANDED && (headsUp || inModal))
 
     fun shouldNormalize(
         operationPackage: String?,

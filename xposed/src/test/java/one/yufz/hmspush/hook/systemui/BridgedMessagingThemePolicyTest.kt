@@ -72,10 +72,46 @@ class BridgedMessagingThemePolicyTest {
         assertEquals(BridgedMessagingThemePolicy.TextRole.PRIMARY, policy.textRole("message_name"))
         assertEquals(BridgedMessagingThemePolicy.TextRole.PRIMARY, policy.textRole("title"))
         assertEquals(BridgedMessagingThemePolicy.TextRole.SECONDARY, policy.textRole("header_text_secondary"))
+        assertEquals(BridgedMessagingThemePolicy.TextRole.SECONDARY, policy.textRole("message_text"))
         assertEquals(BridgedMessagingThemePolicy.TextRole.METADATA, policy.textRole("time"))
         assertEquals(BridgedMessagingThemePolicy.TextRole.METADATA, policy.textRole("time_divider"))
         assertNull(policy.textRole("remote_input_text"))
         assertNull(policy.textRole("custom_label"))
         assertNull(policy.textRole(null))
+    }
+
+    @Test fun onlySingleMessagePersonalConversationsHideTheExpandButton() {
+        assertTrue(BridgedMessagingThemePolicy.shouldHideExpandButton(false, 1))
+        assertFalse(BridgedMessagingThemePolicy.shouldHideExpandButton(false, 2))
+        assertFalse(BridgedMessagingThemePolicy.shouldHideExpandButton(false, 25))
+        assertFalse(BridgedMessagingThemePolicy.shouldHideExpandButton(true, 1))
+        assertFalse(BridgedMessagingThemePolicy.shouldHideExpandButton(true, 2))
+    }
+
+    @Test fun inconclusiveMessageMetadataPreservesNativeExpansion() {
+        assertFalse(BridgedMessagingThemePolicy.shouldHideExpandButton(null, 1))
+        assertFalse(BridgedMessagingThemePolicy.shouldHideExpandButton(false, null))
+        assertFalse(BridgedMessagingThemePolicy.shouldHideExpandButton(false, 0))
+        assertFalse(BridgedMessagingThemePolicy.shouldHideExpandButton(false, -1))
+    }
+
+    @Test fun expandedPopupsKeepTheHeadsUpPalette() {
+        val expanded = BridgedMessagingThemePolicy.ContentVariant.EXPANDED
+        assertTrue(BridgedMessagingThemePolicy.shouldNormalizeContent(expanded, true, false))
+        assertTrue(BridgedMessagingThemePolicy.shouldNormalizeContent(expanded, false, true))
+        assertTrue(BridgedMessagingThemePolicy.shouldNormalizeContent(expanded, true, true))
+    }
+
+    @Test fun shadeAndContractedContentRetainTheirNativeTheme() {
+        val policy = BridgedMessagingThemePolicy
+        assertFalse(policy.shouldNormalizeContent(BridgedMessagingThemePolicy.ContentVariant.EXPANDED, false, false))
+        assertFalse(policy.shouldNormalizeContent(BridgedMessagingThemePolicy.ContentVariant.CONTRACTED, true, false))
+        assertFalse(policy.shouldNormalizeContent(BridgedMessagingThemePolicy.ContentVariant.CONTRACTED, false, true))
+    }
+
+    @Test fun newlyBoundHeadsUpContentCanBePreparedBeforeItBecomesVisible() {
+        assertTrue(BridgedMessagingThemePolicy.shouldNormalizeContent(
+            BridgedMessagingThemePolicy.ContentVariant.HEADS_UP, false, false,
+        ))
     }
 }
