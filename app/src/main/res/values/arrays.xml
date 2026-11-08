@@ -4,5 +4,6 @@
         <item>com.xiaomi.xmsf</item>
         <item>android</item>
         <item>com.android.systemui</item>
+        <item>com.ss.android.ugc.aweme</item>
     </string-array>
 </resources>

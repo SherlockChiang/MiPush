@@ -10,10 +10,21 @@ open class Common : IFakeDevice {
         private const val TAG = "Common"
     }
 
+    /**
+     * Whether `Class.forName("miui.os.Build")` should resolve in this app.
+     *
+     * Large apps use that class as a process-wide MIUI switch for unrelated
+     * features (widgets, permission pages, badges). An app with a narrower,
+     * known push gate should disable this and hook that gate instead.
+     */
+    protected open val fakeMiuiBuildClass: Boolean = true
+
     override fun fake(lpparam: XC_LoadPackage.LoadPackageParam): Boolean {
         XLog.d(TAG, "fake() called with: packageName = ${lpparam.packageName}")
         fakeAllBuildInProperties()
-        fakeClass(lpparam)
+        if (fakeMiuiBuildClass) {
+            fakeClass(lpparam)
+        }
         return true
     }
 
