@@ -1,25 +1,29 @@
 pluginManagement {
     repositories {
+        // Canonical repositories first. Gradle falls through to the next
+        // repository only on a 404; a transient 5xx from a mirror (CI saw a 502
+        // from Aliyun) fails resolution, so the mirrors are fallbacks only.
+        gradlePluginPortal()
+        google()
+        mavenCentral()
+
         maven { url = uri("https://maven.aliyun.com/repository/central") }
         maven { url = uri("https://maven.aliyun.com/repository/public") }
         maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
         maven { url = uri("https://maven.aliyun.com/repository/google") }
-
-        gradlePluginPortal()
-        google()
-        mavenCentral()
     }
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        // Same order as pluginManagement above.
+        google()
+        mavenCentral()
+
         maven { url = uri("https://maven.aliyun.com/repository/central") }
         maven { url = uri("https://maven.aliyun.com/repository/public") }
         maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
         maven { url = uri("https://maven.aliyun.com/repository/google") }
-
-        google()
-        mavenCentral()
     }
 }
 rootProject.name = "MIPush"
